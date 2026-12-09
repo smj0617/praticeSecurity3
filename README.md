@@ -1160,3 +1160,89 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 **결과 화면**: 동작이 그대로이므로 **커밋 변경점**을 캡처했습니다.
 
 ![011 변경점](docs/images/011-diff.png)
+
+## 커밋 012: `apiKey` 쿠키에 `Path=/`, `HttpOnly` 설정과 테스트 (49강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `setCookie`가 쿠키에 `Path=/`, `HttpOnly`를 설정 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 로그인 테스트의 쿠키 검사에 `path`가 `/`인지, `HttpOnly`인지 두 줄 추가 |
+
+### 두 옵션이 하는 일
+
+| 옵션 | 없을 때 (011) | 있을 때 (012) |
+|---|---|---|
+| `Path=/` | 쿠키를 만든 주소의 폴더(`/api/v1/members`)가 기본 경로가 됨. 브라우저는 **그 아래 주소로 갈 때만** 쿠키를 보냄 | **이 서버의 모든 주소**로 갈 때 쿠키를 보냄 |
+| `HttpOnly` | 자바스크립트(`document.cookie`)로 읽을 수 있음 → XSS로 털릴 수 있음 | 자바스크립트로 **읽을 수 없음**. 브라우저는 여전히 자동으로 보냄 (46강의 "금고") |
+
+- `Path`가 `/api/v1/members`이면 로그인 후 `/api/v1/posts`로 글을 쓸 때 쿠키가 **안 갑니다.** 그래서 `/`로 넓혀야 합니다.
+- **50강 (코드 없음)**: 이제 이 서버로 보내는 **어떤 요청에도** `apiKey` 쿠키가 따라갑니다. 다음 커밋에서 서버가 이 쿠키를 읽어 인증하게 만듭니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 012 커밋 시점의 각 파일 기준입니다.
+
+**① `Rq.java`**
+
+전 (011):
+
+```java
+37      public void setCookie(String name, String value) {
+38          resp.addCookie(
+39                  new Cookie(name, value)
+40          );
+41      }
+```
+
+후 (012):
+
+```java
+37      public void setCookie(String name, String value) {
+38          Cookie cookie = new Cookie(name, value);
+39          cookie.setPath("/");
+40          cookie.setHttpOnly(true);
+41
+42          resp.addCookie(cookie);
+43      }
+```
+
+- **[38]** 쿠키를 먼저 변수에 담습니다. 011에서는 `addCookie(...)` 안에서 바로 만들었는데, 옵션을 설정하려면 쿠키를 가리킬 이름이 필요하기 때문입니다.
+- **[39]** `setPath("/")`: 이 쿠키를 이 서버의 **모든 경로**로 보내라는 설정입니다. 응답 헤더에 `Path=/`가 붙습니다.
+- **[40]** `setHttpOnly(true)`: 자바스크립트로 이 쿠키를 읽지 못하게 합니다. 응답 헤더에 `HttpOnly`가 붙습니다.
+- **[41]** 설정과 추가를 나누는 빈 줄입니다.
+- **[42]** 옵션을 단 쿠키를 응답에 추가합니다.
+- `setCookie`로 만드는 쿠키는 **모두** 이 두 옵션을 갖게 됩니다. 011에서 쿠키 코드를 `Rq`로 모아 둔 덕분에 이 한 곳만 고쳤습니다.
+
+**② `ApiV1MemberControllerTest.java`**
+
+```java
+99                              Cookie apiKeyCookie = result.getResponse().getCookie("apiKey");
+100                             assertThat(apiKeyCookie.getValue()).isEqualTo(member.getApiKey());
+101                             assertThat(apiKeyCookie.getPath()).isEqualTo("/");
+102                             assertThat(apiKeyCookie.isHttpOnly()).isTrue();
+```
+
+- **[101]** 쿠키의 경로가 `/`여야 합니다. 옵션을 안 주면 `getPath()`는 `null`입니다(응답 헤더에 `Path`가 없음).
+- **[102]** `isTrue()`: `isHttpOnly()`가 `true`여야 합니다.
+- [99~100]은 010에서 만든 그대로입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (23개)
+
+- `Rq`를 고치기 전에 테스트만 먼저 돌려 보면 `로그인`이 [101]에서 `expected: "/" but was: null`로 실패했습니다.
+
+**실제 확인**: 앱을 띄우고 (1) 로그인 응답 헤더를 직접 출력하고, (2) Edge 브라우저에서 Swagger 페이지를 연 뒤 로그인 요청을 보내 **브라우저가 저장한 쿠키**를 확인했습니다(`apiKey` 값은 앞부분만 표시).
+
+| | 전 (011) | 후 (012) |
+|---|---|---|
+| `Set-Cookie` 헤더 | `apiKey=4334c1e5-…` | `apiKey=4334c1e5-…; Path=/; HttpOnly` |
+| 브라우저에 저장된 쿠키의 `path` | `/api/v1/members` (기본값) | `/` |
+| 브라우저에 저장된 쿠키의 `httpOnly` | `false` | `true` |
+| Swagger 페이지(`/swagger-ui/`)에서 `document.cookie` | `''` | `''` |
+
+- 마지막 줄은 둘 다 빈 문자열이지만 **이유가 다릅니다.** 전에는 쿠키 경로(`/api/v1/members`)가 Swagger 페이지 주소와 달라서 안 보였고, 후에는 경로는 맞지만 `HttpOnly`라서 자바스크립트에 안 보입니다.
+
+**결과 화면**: 응답 본문이 그대로라 Swagger 화면에는 차이가 없으므로 **커밋 변경점**을 캡처했습니다.
+
+![012 변경점](docs/images/012-diff.png)
