@@ -1246,3 +1246,151 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 **결과 화면**: 응답 본문이 그대로라 Swagger 화면에는 차이가 없으므로 **커밋 변경점**을 캡처했습니다.
 
 ![012 변경점](docs/images/012-diff.png)
+
+## 커밋 013: 인증 시 `Authorization` 헤더가 없으면 `apiKey` 쿠키에서 찾기 (51강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `getActor()`가 헤더가 없을 때 요청의 `apiKey` 쿠키에서 키를 꺼냄 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 테스트 `t4` 추가: 헤더 없이 `apiKey` 쿠키만 보내도 내 정보 조회 성공 |
+
+47강에서 정한 "헤더와 쿠키 **둘 다** 받기"를 완성합니다. 010~012에서 서버가 쿠키를 **내려 주게** 했고, 이번에는 서버가 쿠키를 **받아서** 인증에 씁니다.
+
+- 앱: 지금처럼 `Authorization: Bearer {apiKey}` 헤더를 보내면 됩니다.
+- 웹: 로그인만 하면 브라우저가 `apiKey` 쿠키를 자동으로 보내므로, 프런트엔드가 키를 **보관할 필요도, 헤더에 넣을 필요도 없습니다.** 키는 `HttpOnly`라 자바스크립트가 읽을 수도 없어 XSS로 털리지 않습니다.
+- 둘 다 오면 **헤더가 우선**입니다.
+
+`getActor()`는 모든 인증 API(글·댓글 작성·수정·삭제, 내 정보)가 쓰므로, 이 한 곳을 고쳐서 **모든 API가 쿠키 인증을 지원**하게 됩니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 013 커밋 시점의 각 파일 기준입니다.
+
+**① `Rq.java`**
+
+전 (012):
+
+```java
+19      public Member getActor() {
+20          String headerAuthorization = req.getHeader("Authorization");
+21
+22          if (headerAuthorization == null || headerAuthorization.isBlank())
+23              throw new ServiceException("401-1", "로그인 후 이용해주세요.");
+24
+25          if (!headerAuthorization.startsWith("Bearer "))
+26              throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
+27
+28          String apiKey = headerAuthorization.substring("Bearer ".length()).trim();
+29
+```
+
+후 (013):
+
+```java
+12  import java.util.Arrays;
+...
+21      public Member getActor() {
+22          String apiKey;
+23
+24          String headerAuthorization = req.getHeader("Authorization");
+25
+26          if (headerAuthorization != null && !headerAuthorization.isBlank()) {
+27              if (!headerAuthorization.startsWith("Bearer "))
+28                  throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
+29
+30              apiKey = headerAuthorization.substring("Bearer ".length()).trim();
+31          } else {
+32              apiKey = req.getCookies() == null ?
+33                      "" :
+34                      Arrays.stream(req.getCookies())
+35                              .filter(cookie -> "apiKey".equals(cookie.getName()))
+36                              .map(Cookie::getValue)
+37                              .findFirst()
+38                              .orElse("");
+39          }
+40
+41          if (apiKey.isBlank())
+42              throw new ServiceException("401-1", "로그인 후 이용해주세요.");
+43
+44          Member member = memberService
+45                  .findByApiKey(apiKey)
+46                  .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+```
+
+- **[12]** 배열을 스트림으로 바꾸는 `Arrays.stream`을 쓰기 위한 import입니다. (import 한 줄과 빈 줄 하나가 생겨 아래 줄 번호가 2씩 밀렸습니다.)
+- **[22]** `apiKey`를 먼저 선언만 합니다. 헤더에서 꺼낼지 쿠키에서 꺼낼지에 따라 값이 정해지므로, 두 갈래([30], [32]) 어느 쪽에서든 채울 수 있게 `if` 바깥에 둡니다.
+- **[24]** 헤더를 읽습니다(바뀌지 않음).
+- **[26]** **조건이 뒤집혔습니다.** 전에는 "헤더가 없으면 → 401-1"이었는데, 이제는 "헤더가 **있으면** → 헤더에서 키 꺼내기"입니다. 헤더가 없다고 바로 실패하지 않고 쿠키를 보러 갑니다.
+  - `!= null && !isBlank()`는 전의 `== null || isBlank()`를 정반대로 뒤집은 것입니다(드모르간 법칙).
+- **[27~28]** 헤더가 있는데 `Bearer `로 시작하지 않으면 `401-2`. 전의 [25~26]이 `if` 블록 안으로 들어오면서 한 칸 들여쓰기 됐습니다. 헤더를 보냈다면 형식은 지켜야 합니다.
+- **[30]** 헤더에서 키를 꺼냅니다. 전의 [28]과 같고, `String` 선언은 [22]로 옮겨서 대입만 합니다.
+- **[31]** `else`: 헤더가 없거나 비었을 때, 즉 **쿠키를 봐야 할 때**입니다.
+- **[32~33]** `req.getCookies()`: 요청에 담겨 온 쿠키들을 배열로 줍니다. **쿠키가 하나도 없으면 빈 배열이 아니라 `null`** 을 줍니다. 그래서 `null`이면 키를 빈 문자열(`""`)로 둡니다.
+  - `조건 ? A : B`는 삼항 연산자입니다. 조건이 참이면 A, 거짓이면 B가 값이 됩니다.
+- **[34]** 쿠키 배열을 스트림으로 바꿉니다.
+- **[35]** 이름이 `apiKey`인 쿠키만 남깁니다. `"apiKey".equals(...)`처럼 상수를 앞에 두면 `getName()`이 `null`이어도 예외가 나지 않습니다.
+- **[36]** 쿠키에서 값(`apiKey` 문자열)만 꺼냅니다. `Cookie::getValue`는 `cookie -> cookie.getValue()`의 줄임(메서드 참조)입니다.
+- **[37]** 첫 번째 것을 고릅니다. 결과는 `Optional<String>`(있을 수도 없을 수도)입니다.
+- **[38]** 없으면 빈 문자열입니다. 다른 쿠키는 있는데 `apiKey` 쿠키만 없는 경우입니다.
+- **[41~42]** 헤더에서도 쿠키에서도 키를 못 얻었으면 `401-1`, `로그인 후 이용해주세요.` 전의 [22~23]이 하던 "인증 정보 없음" 판단이 이쪽으로 내려왔습니다. 그래서 004의 `t10`(헤더 없이 글 작성 → `401-1`)은 그대로 통과합니다.
+- **[44~46]** 키로 회원을 찾고, 없으면 `401-3`(바뀌지 않음). 헤더에서 왔든 쿠키에서 왔든 같은 검사를 받습니다.
+
+**② `ApiV1MemberControllerTest.java`**
+
+```java
+135      @Test
+136      @DisplayName("내 정보, with apiKey Cookie")
+137      void t4() throws Exception {
+138          Member actor = memberService.findByUsername("user1").get();
+139          String actorApiKey = actor.getApiKey();
+140
+141          ResultActions resultActions = mvc
+142                  .perform(
+143                          get("/api/v1/members/me")
+144                                  .cookie(new Cookie("apiKey", actorApiKey))
+145                  )
+146                  .andDo(print());
+147
+148          Member member = memberService.findByUsername("user1").get();
+149
+150          resultActions
+151                  .andExpect(handler().handlerType(ApiV1MemberController.class))
+152                  .andExpect(handler().methodName("me"))
+153                  .andExpect(status().isOk())
+154                  .andExpect(jsonPath("$.resultCode").value("200-1"))
+155                  .andExpect(jsonPath("$.msg").value("%s님의 정보입니다.".formatted(member.getName())))
+156                  .andExpect(jsonPath("$.data").exists())
+157                  .andExpect(jsonPath("$.data.id").value(member.getId()))
+158                  .andExpect(jsonPath("$.data.createDate").value(Matchers.startsWith(member.getCreateDate().toString().substring(0, 20))))
+159                  .andExpect(jsonPath("$.data.modifyDate").value(Matchers.startsWith(member.getModifyDate().toString().substring(0, 20))))
+160                  .andExpect(jsonPath("$.data.name").value(member.getName()));
+161      }
+```
+
+- **[134~135]** 마지막 테스트 `t3`(내 정보) 뒤, 클래스 끝 `}` 앞에 추가했습니다.
+- **[136~137]** 이름 `내 정보, with apiKey Cookie`, 번호 `t4`.
+- **[138~139]** `user1`의 진짜 `apiKey`를 꺼냅니다.
+- **[143]** `GET /api/v1/members/me`, 009의 내 정보 API입니다.
+- **[144]** **`t3`과 다른 유일한 줄.** `.header("Authorization", ...)` 대신 `.cookie(new Cookie("apiKey", ...))`로 **쿠키만** 보냅니다. 브라우저가 쿠키를 자동으로 붙여 보내는 상황을 흉내 낸 것입니다. `Cookie` import는 010에서 이미 추가했습니다.
+- **[146]** 요청·응답을 콘솔에 찍습니다.
+- **[148~160]** 검사 내용은 `t3`과 **똑같습니다.** 헤더로 인증하든 쿠키로 인증하든 결과가 같아야 한다는 뜻입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (24개)
+
+- `Rq`를 고치기 전에 테스트만 먼저 돌려 보면 `내 정보, with apiKey Cookie`가 [153]에서 `Status expected:<200> but was:<401>`로 실패했습니다. 헤더가 없어서 쿠키를 보기도 전에 `401-1`이 났기 때문입니다.
+
+**결과 화면**: Edge 브라우저에서 Swagger 페이지를 열고 `user1`로 **로그인 요청만** 보내 `apiKey` 쿠키(`Path=/`)를 받은 뒤, `Authorization` 헤더를 **붙이지 않고** `GET /api/v1/members/me`를 실행했습니다. 화면의 Curl에 헤더가 없지만, 브라우저가 쿠키를 자동으로 함께 보냅니다.
+
+| 전 (012) | 후 (013) |
+|---|---|
+| 401, `401-1`, `로그인 후 이용해주세요.` (쿠키를 보냈지만 서버가 안 봄) | 200, `200-1`, `유저1님의 정보입니다.` (쿠키로 인증) |
+
+전:
+
+![013 전](docs/images/013-before.png)
+
+후:
+
+![013 후](docs/images/013.png)
