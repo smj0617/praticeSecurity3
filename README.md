@@ -1394,3 +1394,109 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 후:
 
 ![013 후](docs/images/013.png)
+
+## 커밋 014: `getActor` 리팩토링, `Rq.getHeader`·`getCookieValue` 추가 (52강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | 헤더 읽기를 `getHeader(name, defaultValue)`로, 쿠키 값 읽기를 `getCookieValue(name, defaultValue)`로 분리하고 `null` 처리를 `Optional`로 바꿈. `getActor()`는 두 메서드를 부르도록 단순해짐 |
+
+**동작은 그대로인 리팩토링**입니다. 참고 코드는 52강을 작은 커밋 셋(쿠키 `null` 체크를 `Optional`로 → `getCookieValue` 분리 → `getHeader` 분리)으로 나눴는데, 모두 같은 메서드를 다듬는 일이라 하나로 묶었습니다.
+
+- `getActor()` 안에 "헤더 읽기", "쿠키 배열에서 값 찾기" 같은 **낮은 수준의 일**이 섞여 있어 인증 흐름(헤더 → 쿠키 → 키 확인 → 회원 찾기)이 잘 안 보였습니다. 낮은 수준의 일을 이름 있는 메서드로 빼서 `getActor()`가 **흐름만** 보이게 합니다.
+- 두 메서드는 "없으면 `null`" 대신 **기본값**을 돌려줍니다. 부르는 쪽에서 `null` 검사를 안 해도 됩니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 014 커밋 시점의 파일 기준입니다.
+
+전 (013):
+
+```java
+24          String headerAuthorization = req.getHeader("Authorization");
+25
+26          if (headerAuthorization != null && !headerAuthorization.isBlank()) {
+...
+31          } else {
+32              apiKey = req.getCookies() == null ?
+33                      "" :
+34                      Arrays.stream(req.getCookies())
+35                              .filter(cookie -> "apiKey".equals(cookie.getName()))
+36                              .map(Cookie::getValue)
+37                              .findFirst()
+38                              .orElse("");
+39          }
+```
+
+후 (014):
+
+```java
+13  import java.util.Optional;
+...
+22      public Member getActor() {
+23          String apiKey;
+24
+25          String headerAuthorization = getHeader("Authorization", "");
+26
+27          if (!headerAuthorization.isBlank()) {
+28              if (!headerAuthorization.startsWith("Bearer "))
+29                  throw new ServiceException("401-2", "Authorization 헤더가 Bearer 형식이 아닙니다.");
+30
+31              apiKey = headerAuthorization.substring("Bearer ".length()).trim();
+32          } else {
+33              apiKey = getCookieValue("apiKey", "");
+34          }
+...
+46      private String getHeader(String name, String defaultValue) {
+47          return Optional
+48                  .ofNullable(req.getHeader(name))
+49                  .filter(headerValue -> !headerValue.isBlank())
+50                  .orElse(defaultValue);
+51      }
+52
+53      private String getCookieValue(String name, String defaultValue) {
+54          return Arrays.stream(Optional.ofNullable(req.getCookies()).orElse(new Cookie[0]))
+55                  .filter(cookie -> name.equals(cookie.getName()))
+56                  .map(Cookie::getValue)
+57                  .filter(value -> value != null && !value.isBlank())
+58                  .findFirst()
+59                  .orElse(defaultValue);
+60      }
+```
+
+**`getActor()` 쪽**
+
+- **[13]** `Optional`을 쓰기 위한 import입니다. (한 줄이 생겨 아래 줄 번호가 1씩 밀렸습니다.)
+- **[25]** 헤더를 `req.getHeader(...)` 대신 `getHeader("Authorization", "")`로 읽습니다. 헤더가 없거나 비었으면 `null`이 아니라 **기본값 `""`** 이 옵니다.
+- **[27]** 그래서 `null` 검사(`!= null &&`)가 필요 없어졌습니다. "비어 있지 않으면"만 보면 됩니다.
+- **[28~31]** 헤더 형식 검사와 키 꺼내기(바뀌지 않음).
+- **[33]** 쿠키 찾기 7줄이 `getCookieValue("apiKey", "")` 한 줄이 됐습니다. "`apiKey` 쿠키 값, 없으면 `""`"라고 읽힙니다.
+- 나머지 [36~43](키가 비면 `401-1`, 회원 찾기, `401-3`)는 바뀌지 않았습니다.
+
+**`getHeader(name, defaultValue)`**
+
+- **[46]** `private`: `Rq` 안에서만 쓰는 도우미입니다. 헤더 이름과, 값이 없을 때 돌려줄 기본값을 받습니다.
+- **[47~48]** `Optional.ofNullable(값)`: 값이 `null`일 수도 있음을 나타내는 상자에 담습니다. `null`이면 빈 상자가 됩니다.
+- **[49]** `.filter(…)`: 상자 안의 값이 조건(비어 있지 않음)을 만족하지 않으면 빈 상자로 만듭니다. 그래서 `""`나 `"   "` 같은 헤더도 "없음"으로 취급합니다.
+- **[50]** `.orElse(defaultValue)`: 상자가 비었으면 기본값, 아니면 안의 값을 꺼냅니다.
+- 결과적으로 전의 `headerAuthorization != null && !headerAuthorization.isBlank()` 검사를 이 메서드가 대신 합니다.
+
+**`getCookieValue(name, defaultValue)`**
+
+- **[53]** 쿠키 이름과 기본값을 받습니다. 이름을 매개변수로 받으므로 `apiKey`가 아닌 다른 쿠키도 같은 방법으로 읽을 수 있습니다.
+- **[54]** `req.getCookies()`는 쿠키가 없으면 `null`을 줍니다. `Optional.ofNullable(...).orElse(new Cookie[0])`로 `null`이면 **빈 배열**로 바꿉니다. 빈 배열의 스트림은 아무것도 흘려보내지 않으므로 결국 [59]의 기본값이 나옵니다. 전의 삼항 연산자(`== null ? "" : …`)를 대신합니다.
+- **[55]** 이름이 일치하는 쿠키만 남깁니다. 전에는 `"apiKey"`로 고정이었고, 이제 매개변수 `name`입니다.
+- **[56]** 쿠키에서 값만 꺼냅니다.
+- **[57]** **새로 생긴 줄.** 값이 `null`이거나 비어 있으면 버립니다. 예를 들어 `apiKey=` 처럼 값 없는 쿠키는 "없음"으로 취급합니다.
+  - 전에도 빈 값이면 [36]의 `apiKey.isBlank()`에서 `401-1`이 났으므로 **응답은 같습니다.** 다만 이제 `getCookieValue`만 따로 써도 빈 값이 나오지 않게 메서드 스스로 걸러 줍니다.
+- **[58~59]** 첫 번째 값을 고르고, 없으면 기본값입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (24개). 헤더 인증(`t1` 등), 헤더 없음(`t10`, `401-1`), 잘못된 키(`t11`, `401-3`), 쿠키 인증(`t4`) 테스트가 모두 그대로 통과하므로 동작이 바뀌지 않았음을 확인했습니다.
+
+앱을 띄워서도 확인했습니다. 브라우저에서 로그인만 하고 헤더 없이 `GET /api/v1/members/me` → 200(쿠키 인증), `Authorization` 헤더로 `DELETE /api/v1/posts/9999` → 인증 통과 후 404(글 없음). 013과 같습니다.
+
+**결과 화면**: 동작이 그대로이므로 **커밋 변경점**을 캡처했습니다.
+
+![014 변경점](docs/images/014-diff.png)
