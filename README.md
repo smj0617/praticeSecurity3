@@ -832,3 +832,122 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 **결과 화면**: API 응답은 그대로이므로 **커밋 변경점**을 캡처했습니다.
 
 ![008 변경점](docs/images/008-diff.png)
+
+## 커밋 009: 내 정보 API(`GET /api/v1/members/me`)와 테스트 추가 (40강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `Rq`를 주입받고, 내 정보 API `me()` 추가 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 테스트 `t3`(내 정보) 추가, `get` import 추가 |
+
+새 API: `GET /api/v1/members/me`. `Authorization` 헤더로 보낸 `apiKey`의 주인, 즉 **지금 로그인한 회원 자신의 정보**를 돌려줍니다. 프런트엔드가 화면 위쪽에 "유저1님" 같은 로그인 정보를 보여 줄 때 쓰는 API입니다.
+
+- 주소에 회원 id가 없습니다(`/members/3`이 아니라 `/members/me`). 누구의 정보인지는 **헤더의 `apiKey`로 정해지므로**, 남의 id를 넣어 남의 정보를 볼 방법이 처음부터 없습니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 009 커밋 시점의 각 파일 기준입니다.
+
+**① `ApiV1MemberController.java`**
+
+```java
+ 7  import com.back.global.rq.Rq;
+...
+15  import org.springframework.web.bind.annotation.GetMapping;
+...
+26      private final MemberService memberService;
+27      private final Rq rq;
+...
+97      @GetMapping("/me")
+98      @Transactional(readOnly = true)
+99      public RsData<MemberDto> me() {
+100         Member actor = rq.getActor();
+101
+102         return new RsData<>(
+103                 "200-1",
+104                 "%s님의 정보입니다.".formatted(actor.getName()),
+105                 new MemberDto(actor)
+106         );
+107     }
+```
+
+- **[7]** `Rq`를 쓰기 위한 import입니다.
+- **[15]** `@GetMapping`을 쓰기 위한 import입니다. 이 컨트롤러는 지금까지 `@PostMapping`(가입, 로그인)만 있었습니다.
+- **[27]** `Rq`를 주입받습니다. `@RequiredArgsConstructor`가 `final` 필드를 받는 생성자를 만들어 주므로 이 한 줄이면 됩니다. 글·댓글 컨트롤러와 같은 방식입니다.
+  - `Rq`는 002에서 싱글톤이 되었으므로 싱글톤 컨트롤러에 그대로 넣어도 됩니다.
+- **[97]** `@GetMapping("/me")`: 클래스의 `/api/v1/members`와 합쳐져 `GET /api/v1/members/me`가 됩니다. 정보를 **읽기만** 하므로 GET입니다.
+- **[98]** `@Transactional(readOnly = true)`: 읽기 전용 트랜잭션입니다. `rq.getActor()` 안에서 `apiKey`로 회원을 조회합니다. 로그인 API와 같은 설정입니다.
+- **[99]** 매개변수가 없습니다. 필요한 정보(누구인지)는 모두 헤더에 있고, 그건 `Rq`가 읽습니다. 반환은 `RsData<MemberDto>`입니다.
+- **[100]** `rq.getActor()`: 헤더의 `apiKey`로 회원을 찾습니다. 헤더가 없으면 `401-1`(`로그인 후 이용해주세요.`), 형식이 틀리면 `401-2`, 키가 틀리면 `401-3`이 여기서 나갑니다. 004~006에서 확인한 그대로입니다.
+  - 인가(403) 체크는 없습니다. 자기 자신의 정보를 보는 것이라 **로그인만 했으면 누구나** 볼 수 있습니다.
+- **[103]** 성공 코드 `200-1`.
+- **[104]** `유저1님의 정보입니다.`처럼 이름(닉네임)을 넣은 메시지입니다.
+- **[105]** `MemberDto`(praticeSecurity2의 003에서 만든 응답용 DTO)로 바꿔 돌려줍니다. `id`, `createDate`, `modifyDate`, `name`만 나가고 `username`, `password`, `apiKey`는 **나가지 않습니다.**
+
+**② `ApiV1MemberControllerTest.java`**
+
+```java
+17  import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+...
+97      @Test
+98      @DisplayName("내 정보")
+99      void t3() throws Exception {
+100         Member actor = memberService.findByUsername("user1").get();
+101         String actorApiKey = actor.getApiKey();
+102
+103         ResultActions resultActions = mvc
+104                 .perform(
+105                         get("/api/v1/members/me")
+106                                 .header("Authorization", "Bearer " + actorApiKey)
+107                 )
+108                 .andDo(print());
+109
+110         Member member = memberService.findByUsername("user1").get();
+111
+112         resultActions
+113                 .andExpect(handler().handlerType(ApiV1MemberController.class))
+114                 .andExpect(handler().methodName("me"))
+115                 .andExpect(status().isOk())
+116                 .andExpect(jsonPath("$.resultCode").value("200-1"))
+117                 .andExpect(jsonPath("$.msg").value("%s님의 정보입니다.".formatted(member.getName())))
+118                 .andExpect(jsonPath("$.data").exists())
+119                 .andExpect(jsonPath("$.data.id").value(member.getId()))
+120                 .andExpect(jsonPath("$.data.createDate").value(Matchers.startsWith(member.getCreateDate().toString().substring(0, 20))))
+121                 .andExpect(jsonPath("$.data.modifyDate").value(Matchers.startsWith(member.getModifyDate().toString().substring(0, 20))))
+122                 .andExpect(jsonPath("$.data.name").value(member.getName()));
+123     }
+```
+
+- **[17]** GET 요청을 만드는 `get(...)`을 import합니다. 이 테스트 파일은 지금까지 `post(...)`만 썼습니다.
+- **[96~97]** 기존 마지막 테스트 `t2`(로그인) 뒤, 클래스 끝 `}` 앞에 추가했습니다.
+- **[98~99]** 이름 `내 정보`, 다음 번호 `t3`.
+- **[100~101]** 요청할 사람은 `user1`, 그 진짜 `apiKey`를 꺼냅니다.
+- **[105]** `GET /api/v1/members/me`. 본문이 없는 조회 요청입니다.
+- **[106]** `user1`의 `apiKey`를 Bearer 헤더로 보냅니다. 이 값이 "누구의 정보인가"를 정합니다.
+- **[108]** 요청·응답을 콘솔에 찍습니다.
+- **[110]** 응답과 비교할 기준으로 `user1`을 다시 조회합니다. [100]의 `actor`와 같은 회원이지만, 역할(요청하는 사람 / 정답)을 나누려고 기존 테스트들처럼 따로 둡니다.
+- **[113~114]** `ApiV1MemberController.me`가 요청을 받았는지 확인합니다.
+- **[115~116]** 200, `200-1`.
+- **[117]** `유저1님의 정보입니다.` (`getName()`은 닉네임을 돌려줍니다.)
+- **[118~122]** `data`가 있고, `id`·`createDate`·`modifyDate`·`name`이 `user1`의 값과 같아야 합니다. 날짜는 JSON으로 바뀌며 소수점 자릿수가 달라질 수 있어 앞 20글자만 비교합니다(회원가입 테스트와 같은 방식).
+
+**테스트 결과**: `./gradlew test` 전체 통과 (23개, `내 정보` 포함)
+
+- 컨트롤러를 고치기 전에 테스트만 먼저 돌려 보면 `내 정보`가 [113]에서 `Handler type expected: …`로 실패했습니다. `/api/v1/members/me`를 처리할 메서드가 없어서 `ApiV1MemberController`가 요청을 받지 못했기 때문입니다.
+
+**결과 화면**: Swagger UI에서 `GET /api/v1/members/me` 실행. 이전에는 없던 API라서 전 화면은 없습니다.
+
+| 상황 | 응답 |
+|---|---|
+| `user1`로 로그인(헤더 있음) | 200, `200-1`, `유저1님의 정보입니다.`, `data`: `id` 3, `name` `유저1` |
+| 로그인 안 함(헤더 없음) | 401, `401-1`, `로그인 후 이용해주세요.` |
+
+로그인했을 때 (스크린샷 스크립트가 `user1`의 `apiKey`를 요청 헤더에 붙임):
+
+![009 로그인](docs/images/009.png)
+
+로그인 안 했을 때:
+
+![009 로그인 안 함](docs/images/009-no-login.png)
