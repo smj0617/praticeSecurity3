@@ -1078,3 +1078,85 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 | 본문 `data.apiKey` | `4334c1e5-…` | `4334c1e5-…` (그대로) |
 
 ![010 변경점](docs/images/010-diff.png)
+
+## 커밋 011: 쿠키 생성 코드를 `Rq.setCookie`로 옮김 (48강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `HttpServletResponse`를 주입받고, 쿠키를 만드는 `setCookie(name, value)` 추가 |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `login`의 `HttpServletResponse` 매개변수와 import 두 줄을 지우고 `rq.setCookie(...)`로 바꿈 |
+
+**동작은 그대로인 리팩토링**입니다. 010에서 컨트롤러에 직접 쓴 쿠키 코드를 `Rq`로 옮깁니다.
+
+- 쿠키를 만드는 일은 "HTTP 요청·응답을 다루는 공통 작업"입니다. 34강에서 정리했듯 그런 일은 `Rq`가 맡습니다(`getActor()`가 요청 헤더를 읽듯, `setCookie()`는 응답에 쿠키를 씁니다).
+- 다음 커밋들에서 쿠키에 `Path`, `HttpOnly` 같은 옵션을 붙이게 되는데, 이제 **`Rq.setCookie` 한 곳만** 고치면 쿠키를 만드는 모든 곳에 적용됩니다.
+- 컨트롤러는 `HttpServletResponse`를 몰라도 되어 더 단순해집니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 011 커밋 시점의 각 파일 기준입니다.
+
+**① `Rq.java`**
+
+```java
+ 6  import jakarta.servlet.http.Cookie;
+ 7  import jakarta.servlet.http.HttpServletRequest;
+ 8  import jakarta.servlet.http.HttpServletResponse;
+...
+14  public class Rq {
+15      private final MemberService memberService;
+16      private final HttpServletRequest req;
+17      private final HttpServletResponse resp;
+...
+37      public void setCookie(String name, String value) {
+38          resp.addCookie(
+39                  new Cookie(name, value)
+40          );
+41      }
+```
+
+- **[6]** 컨트롤러에 있던 `Cookie` import가 이쪽으로 옮겨 왔습니다.
+- **[8]** `HttpServletResponse` import도 옮겨 왔습니다.
+- **[17]** **응답 객체를 필드로 주입받습니다.** [16]의 `req`와 같은 원리입니다.
+  - `Rq`는 싱글톤(002)이라 앱이 뜰 때 한 번만 만들어지는데, 응답 객체는 요청마다 다릅니다. 그런데도 괜찮은 이유는 002에서 본 것처럼 스프링이 여기에 **프록시**를 넣어 주기 때문입니다. 프록시는 `resp.addCookie(...)`가 불릴 때마다 **지금 처리 중인 요청의 응답 객체**로 호출을 넘깁니다.
+  - `@RequiredArgsConstructor`가 `final` 필드 세 개를 받는 생성자를 만들어 주므로 주입 코드는 따로 필요 없습니다.
+- **[37]** `setCookie(name, value)`: 쿠키 이름과 값을 받습니다. `apiKey`만이 아니라 어떤 쿠키든 만들 수 있게 이름도 매개변수로 받습니다. 돌려주는 값은 없습니다(`void`).
+- **[38~40]** 010의 `response.addCookie(new Cookie("apiKey", member.getApiKey()))`와 같은 일을 합니다. 나중에 옵션을 붙이기 쉽게 `new Cookie(...)`를 따로 줄에 두었습니다.
+
+**② `ApiV1MemberController.java`**
+
+전 (010):
+
+```java
+10  import jakarta.servlet.http.Cookie;
+11  import jakarta.servlet.http.HttpServletResponse;
+...
+81              @RequestBody @Valid MemberLoginReqBody reqBody,
+82              HttpServletResponse response
+...
+90          response.addCookie(new Cookie("apiKey", member.getApiKey()));
+```
+
+후 (011):
+
+```java
+78      public RsData<MemberLoginResBody> login(
+79              @RequestBody @Valid MemberLoginReqBody reqBody
+80      ) {
+...
+87          rq.setCookie("apiKey", member.getApiKey());
+```
+
+- **[전 10~11]** 컨트롤러에서 `Cookie`와 `HttpServletResponse`를 더 이상 쓰지 않아 import 두 줄을 지웠습니다. 그래서 뒤쪽 줄 번호가 2씩 당겨졌습니다.
+- **[79]** `HttpServletResponse response` 매개변수를 지웠습니다. 그래서 `reqBody` 뒤의 쉼표도 없어졌고, `login`의 모양은 009 때로 돌아왔습니다.
+- **[87]** 쿠키 만들기를 `Rq`에 맡깁니다. `rq`는 009에서 이미 주입받아 둔 필드입니다. 로그인 성공 뒤에만 실행되는 위치도 그대로입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (23개). 010에서 추가한 로그인 쿠키 검사가 그대로 통과하므로, 옮긴 뒤에도 쿠키가 잘 만들어진다는 것이 확인됩니다.
+
+앱을 띄워 `user1`로 로그인 요청을 보내 봐도 010과 같이 `Set-Cookie: apiKey=4334c1e5-…`가 내려옵니다.
+
+**결과 화면**: 동작이 그대로이므로 **커밋 변경점**을 캡처했습니다.
+
+![011 변경점](docs/images/011-diff.png)
