@@ -951,3 +951,130 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 로그인 안 했을 때:
 
 ![009 로그인 안 함](docs/images/009-no-login.png)
+
+## 커밋 010: 로그인 성공 시 `apiKey` 쿠키 생성과 테스트 (48강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `login`이 `HttpServletResponse`를 받아 `apiKey` 쿠키를 응답에 추가 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 로그인 테스트 `t2`에 "응답에 `apiKey` 쿠키가 있고 값이 맞는지" 검사 추가 |
+
+### 왜 쿠키인가 (41~47강 정리, 코드 커밋 없음)
+
+지금까지 클라이언트는 로그인으로 받은 `apiKey`를 **직접 보관했다가 요청마다 `Authorization` 헤더에 직접 넣어야** 했습니다. 이 커밋부터 서버가 `apiKey`를 **쿠키**로도 내려 줍니다. 그 이유를 41~47강에서 설명합니다.
+
+**41강: `apiKey`를 어디에 보관하나**
+
+- 자바스크립트 일반 변수에 두면 새로고침·페이지 이동·브라우저 재시작 때 사라집니다. 매번 다시 로그인해야 합니다.
+- 그래서 보통 **로컬 스토리지**(브라우저가 사이트별로 영구 보관하는 저장소)에 둡니다. 다만 요청할 때마다 꺼내서 `Authorization` 헤더에 **직접** 넣어야 합니다.
+
+**42~43강: XSS로 `apiKey`가 털리는 경우**
+
+- **XSS**(Cross Site Scripting): 공격자가 글 본문 같은 곳에 `<script>`를 심어, 그 글을 보는 **다른 사람의 브라우저에서** 스크립트가 실행되게 하는 공격입니다.
+- 타임리프·리액트는 기본으로 HTML을 이스케이프해서 막아 주지만, 글 본문에 이미지·스타일을 허용하려고 이스케이프를 끄면 필터링의 허점으로 뚫릴 수 있습니다.
+- 그때 악성 스크립트는 `localStorage.getItem("apiKey")`로 키를 읽어 공격자 서버로 보낼 수 있습니다. 로그인한 사람이 그 글을 볼 때마다 키가 하나씩 털리고, 공격자는 그 회원들을 사칭할 수 있습니다.
+
+**44~45강: 쿠키는 자동으로 따라간다**
+
+| | 쿠키 | 로컬 스토리지 |
+|---|---|---|
+| 서버가 저장시킬 수 있나 | 가능 (`Set-Cookie` 응답 헤더) | 불가능 |
+| 요청할 때 | 브라우저가 `Cookie` 헤더에 **자동으로** 넣음 | 개발자가 **직접** 넣어야 함 |
+| 자바스크립트로 읽기 | 가능 (단, HttpOnly면 불가능) | 가능 |
+| 용량 | 4KB | 5~10MB |
+
+**46강: HttpOnly 쿠키**
+
+- 쿠키에 `HttpOnly`를 붙이면 **자바스크립트로는 읽을 수 없습니다**(금고). 그래도 브라우저는 요청마다 자동으로 보냅니다.
+- 그래서 **HttpOnly 쿠키 = 로컬 스토리지의 영속성 + 자동 전송 + XSS로 읽히지 않음.** 로그인 정보를 담기에 알맞습니다. (HttpOnly 설정은 다음 커밋들에서 붙입니다.)
+
+**47강: 헤더와 쿠키 둘 다 받자**
+
+- 웹(브라우저)은 쿠키가 자동으로 가므로 쿠키가 편합니다.
+- 앱(모바일·데스크톱)은 브라우저가 아니라 쿠키가 잘 안 되는 경우가 많아 `Authorization` 헤더를 씁니다.
+- 그래서 서버는 **둘 다** 받을 수 있게 만드는 게 좋습니다. 이 커밋은 그 첫 단계로 "로그인하면 쿠키도 내려 주기"입니다(받는 쪽은 뒤의 커밋에서).
+
+### 코드 상세 설명
+
+> 줄 번호는 010 커밋 시점의 각 파일 기준입니다.
+
+**① `ApiV1MemberController.java`**
+
+전 (009):
+
+```java
+79              @RequestBody @Valid MemberLoginReqBody reqBody
+```
+
+후 (010):
+
+```java
+10  import jakarta.servlet.http.Cookie;
+11  import jakarta.servlet.http.HttpServletResponse;
+...
+78      @PostMapping("/login")
+79      @Transactional(readOnly = true)
+80      public RsData<MemberLoginResBody> login(
+81              @RequestBody @Valid MemberLoginReqBody reqBody,
+82              HttpServletResponse response
+83      ) {
+84          Member member = memberService.findByUsername(reqBody.username())
+85                  .orElseThrow(() -> new ServiceException("401-1", "존재하지 않는 아이디입니다."));
+86
+87          if (!member.getPassword().equals(reqBody.password()))
+88              throw new ServiceException("401-2", "비밀번호가 일치하지 않습니다.");
+89
+90          response.addCookie(new Cookie("apiKey", member.getApiKey()));
+91
+92          return new RsData<>(
+```
+
+- **[10]** 쿠키 하나를 나타내는 서블릿 클래스 `Cookie`의 import입니다.
+- **[11]** HTTP 응답을 나타내는 `HttpServletResponse`의 import입니다.
+- **[81]** 기존 매개변수 뒤에 쉼표(`,`)가 붙었습니다. 다음 줄에 매개변수가 하나 더 생겼기 때문입니다.
+- **[82]** `HttpServletResponse response`: 컨트롤러 메서드에 이 타입의 매개변수를 적으면 스프링이 **지금 요청의 응답 객체**를 넣어 줍니다. 여기에 헤더나 쿠키를 추가할 수 있습니다.
+  - Swagger에는 이 매개변수가 입력 칸으로 나타나지 않습니다. 스프링이 알아서 넣어 주는 값이기 때문입니다.
+- **[84~88]** 아이디·비밀번호 확인(바뀌지 않음). 실패하면 여기서 예외가 나므로 [90]까지 오지 않습니다. 즉 **로그인에 성공했을 때만** 쿠키가 만들어집니다.
+- **[90]** **이 커밋의 핵심.** 이름 `apiKey`, 값은 이 회원의 `apiKey`인 쿠키를 만들어 응답에 추가합니다. 응답에 `Set-Cookie: apiKey=…` 헤더가 붙고, 브라우저는 이 값을 저장했다가 이후 이 서버로 보내는 모든 요청에 `Cookie: apiKey=…`를 자동으로 붙입니다.
+  - 아직 `HttpOnly`, `Path` 같은 옵션은 없습니다(다음 커밋들에서 추가).
+- **[92~]** 응답 본문은 그대로입니다. 본문의 `data.apiKey`도 계속 내려 주므로, 쿠키를 못 쓰는 앱은 기존처럼 본문의 값을 헤더에 넣어 쓰면 됩니다.
+
+**② `ApiV1MemberControllerTest.java`**
+
+```java
+ 5  import jakarta.servlet.http.Cookie;
+...
+18  import static org.assertj.core.api.Assertions.assertThat;
+...
+96                  .andExpect(jsonPath("$.data.apiKey").value(member.getApiKey()))
+97                  .andExpect(
+98                          result -> {
+99                              Cookie apiKeyCookie = result.getResponse().getCookie("apiKey");
+100                             assertThat(apiKeyCookie.getValue()).isEqualTo(member.getApiKey());
+101                         }
+102                 );
+```
+
+- **[5]** 응답에서 꺼낸 쿠키를 담을 `Cookie` 타입의 import입니다.
+- **[18]** `assertThat(…).isEqualTo(…)`: "이 값이 저 값과 같아야 한다"를 검사하는 AssertJ 메서드입니다. `jsonPath`처럼 정해진 검사가 아니라 **직접 꺼낸 값**을 비교할 때 씁니다.
+- **[96]** 원래 마지막 줄이라 `;`로 끝났는데, 뒤에 검사가 하나 더 붙어서 `;`를 지웠습니다.
+- **[97]** `.andExpect(...)`에는 `jsonPath(...)` 같은 미리 만든 검사뿐 아니라 **람다**(`result -> { … }`)도 넣을 수 있습니다. `result`는 요청·응답 결과 전체입니다.
+- **[99]** `result.getResponse().getCookie("apiKey")`: 응답에서 이름이 `apiKey`인 쿠키를 꺼냅니다. 없으면 `null`입니다.
+- **[100]** 쿠키 값이 `user1`의 `apiKey`와 같아야 합니다.
+- **[101~102]** 람다와 `andExpect`를 닫고, 이 줄이 마지막이라 `;`로 끝냅니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (23개)
+
+- 컨트롤러를 고치기 전에 테스트만 먼저 돌려 보면 `로그인`이 [100]에서 `NullPointerException`으로 실패했습니다. 쿠키가 없어서 [99]의 `apiKeyCookie`가 `null`이고, `null.getValue()`를 불렀기 때문입니다.
+
+**결과 화면**: 응답 **본문**은 그대로라 Swagger 화면에 차이가 없습니다. 그리고 브라우저는 보안상 자바스크립트(Swagger UI 포함)에 `Set-Cookie` 헤더를 보여 주지 않습니다. 그래서 앱을 띄우고 `user1`로 로그인 요청을 보내 **응답 헤더를 직접 출력**해 확인했고, 화면은 커밋 변경점을 캡처했습니다(`apiKey` 값은 앞부분만 표시).
+
+| | 전 (009) | 후 (010) |
+|---|---|---|
+| 상태 | 200 | 200 |
+| `Set-Cookie` 헤더 | 없음 | `apiKey=4334c1e5-…` |
+| 본문 `data.apiKey` | `4334c1e5-…` | `4334c1e5-…` (그대로) |
+
+![010 변경점](docs/images/010-diff.png)
