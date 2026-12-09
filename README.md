@@ -441,3 +441,79 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 후:
 
 ![005 후](docs/images/005.png)
+
+## 커밋 006: 잘못된 `apiKey`로 글 작성 시 401 테스트 추가 (38강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 테스트 `t11` 추가: 존재하지 않는 `apiKey`로 글 작성하면 401, `401-3`, `API 키가 유효하지 않습니다.` |
+
+38강은 권한 관련 테스트를 세 개 추가합니다. 참고 코드처럼 테스트 하나씩 커밋을 나눴고, 이 커밋은 그중 첫 번째입니다(006 잘못된 `apiKey`, 007 글 수정 권한 없음, 008 글 삭제 권한 없음).
+
+이 테스트는 추가하자마자 **통과합니다.** `Rq.getActor()`가 이미 `401-3`을 처리하고 있기 때문입니다. 새 기능을 만드는 테스트가 아니라, **지금 동작이 나중에 깨지지 않도록 지키는** 테스트입니다(004에서 말한 "권한 체크는 꼼꼼하게 테스트").
+
+### 004의 `t10`과 무엇이 다른가
+
+| | `t10` (004) | `t11` (006) |
+|---|---|---|
+| 보내는 헤더 | 없음 | `Authorization: Bearer wrong-api-key` |
+| `Rq.getActor()`에서 걸리는 곳 | 헤더 없음 → `401-1` | 형식은 맞지만 그런 `apiKey`의 회원이 없음 → `401-3` |
+| 메시지 | `로그인 후 이용해주세요.` | `API 키가 유효하지 않습니다.` |
+
+`Rq.getActor()`의 세 갈래 중 `401-1`과 `401-3`은 이제 테스트가 지킵니다(`401-2`, Bearer 형식이 아닌 경우는 아직 테스트가 없습니다).
+
+### 코드 상세 설명
+
+> 줄 번호는 006 커밋 시점의 파일 기준입니다. 191줄 다음(`t10`과 `t2` 사이)에 26줄을 추가했고, 기존 `t2`부터는 줄 번호가 26씩 밀렸습니다.
+
+```java
+192      @Test
+193      @DisplayName("글 작성, with wrong authorization header")
+194      void t11() throws Exception {
+195          ResultActions resultActions = mvc
+196                  .perform(
+197                          post("/api/v1/posts")
+198                                  .header("Authorization", "Bearer wrong-api-key")
+199                                  .contentType(MediaType.APPLICATION_JSON)
+200                                  .content("""
+201                                          {
+202                                              "title": "제목",
+203                                              "content": "내용"
+204                                          }
+205                                          """)
+206                  )
+207                  .andDo(print());
+208
+209          resultActions
+210                  .andExpect(handler().handlerType(ApiV1PostController.class))
+211                  .andExpect(handler().methodName("write"))
+212                  .andExpect(status().isUnauthorized())
+213                  .andExpect(jsonPath("$.resultCode").value("401-3"))
+214                  .andExpect(jsonPath("$.msg").value("API 키가 유효하지 않습니다."));
+215      }
+216
+217
+```
+
+- **[192]** `@Test`: JUnit이 실행할 테스트입니다.
+- **[193]** 이름은 `t10`(`without authorization header`)과 짝이 되게 `with wrong authorization header`로 지었습니다.
+- **[194]** `t11`: 다음 번호입니다. 글 작성 테스트들 바로 뒤(`t10` 다음)에 두었습니다.
+- **[195~197]** `POST /api/v1/posts`로 가짜 요청을 보냅니다.
+- **[198]** **이 테스트의 핵심.** 헤더는 보내되 값이 틀립니다. `Bearer `로 시작하므로 [Rq 22줄]의 형식 검사(`401-2`)는 통과하고, `wrong-api-key`를 가진 회원이 없어서 [Rq 27~29줄]의 `orElseThrow`에서 `401-3`이 납니다.
+  - 실제 `apiKey`는 UUID(예: `3f2b…-…`)라서 `wrong-api-key`와 우연히 같을 일이 없습니다.
+- **[199]** 본문이 JSON이라고 알립니다.
+- **[200~205]** 올바른 제목·내용입니다. 본문 검사(`@Valid`)를 통과시켜서, 실패 이유가 **인증 하나뿐**이 되게 합니다.
+- **[207]** 요청·응답을 콘솔에 찍습니다.
+- **[210~211]** `ApiV1PostController.write`가 요청을 받았는지 확인합니다.
+- **[212]** 401이어야 합니다. 보낸 `apiKey`로는 누구인지 알 수 없으니 403이 아니라 401입니다.
+- **[213]** `401-3`: `apiKey`로 회원을 못 찾은 경우의 코드입니다.
+- **[214]** 메시지 `API 키가 유효하지 않습니다.`
+- **[216~217]** 다음 테스트 `t2`와의 간격을 기존처럼 빈 줄 두 개로 맞췄습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (18개, `글 작성, with wrong authorization header` 포함)
+
+**결과 화면**: API 응답은 그대로이므로 **커밋 변경점**을 캡처했습니다.
+
+![006 변경점](docs/images/006-diff.png)
