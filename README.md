@@ -517,3 +517,151 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 **결과 화면**: API 응답은 그대로이므로 **커밋 변경점**을 캡처했습니다.
 
 ![006 변경점](docs/images/006-diff.png)
+
+## 커밋 007: 남의 글 수정 시 403 테스트 추가, 권한 없음 메시지에 번호 넣기 (38강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 테스트 `t12` 추가: `user3`이 `user1`의 1번 글을 수정하면 403, `403-1`, `1번 글 수정 권한이 없습니다.` |
+| `src/main/java/com/back/domain/post/post/entity/Post.java` | 수정·삭제 권한 없음 메시지 앞에 글 번호(`%d번`)를 넣음 |
+| `src/main/java/com/back/domain/post/postComment/entity/PostComment.java` | 수정·삭제 권한 없음 메시지 앞에 댓글 번호를 넣음 |
+
+지금까지(004, 006)는 **인증**(누구인지 확인, 401) 테스트였고, 이번부터는 **인가**(권한 확인, 403) 테스트입니다. 003에서 엔티티로 옮긴 `Post.checkActorCanModify`를 테스트로 지킵니다.
+
+테스트는 메시지에 **어느 글인지**가 들어가길 기대합니다(`1번 글 수정 권한이 없습니다.`). 그래서 엔티티의 메시지 네 개(글 수정·삭제, 댓글 수정·삭제)에 번호를 함께 넣었습니다. 응답 코드(`403-1`, `403-2`)는 그대로입니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 007 커밋 시점의 각 파일 기준입니다.
+
+**① `ApiV1PostControllerTest.java`**
+
+247줄 다음(글 수정 성공 테스트 `t2`와 글 삭제 테스트 `t3` 사이)에 30줄을 추가했고, 기존 `t3`부터는 줄 번호가 30씩 밀렸습니다.
+
+```java
+248      @Test
+249      @DisplayName("글 수정, without permission")
+250      void t12() throws Exception {
+251          int id = 1;
+252
+253          Member actor = memberService.findByUsername("user3").get();
+254          String actorApiKey = actor.getApiKey();
+255
+256          ResultActions resultActions = mvc
+257                  .perform(
+258                          put("/api/v1/posts/" + id)
+259                                  .header("Authorization", "Bearer " + actorApiKey)
+260                                  .contentType(MediaType.APPLICATION_JSON)
+261                                  .content("""
+262                                          {
+263                                              "title": "제목 new",
+264                                              "content": "내용 new"
+265                                          }
+266                                          """)
+267                  )
+268                  .andDo(print());
+269
+270          resultActions
+271                  .andExpect(handler().handlerType(ApiV1PostController.class))
+272                  .andExpect(handler().methodName("modify"))
+273                  .andExpect(status().isForbidden())
+274                  .andExpect(jsonPath("$.resultCode").value("403-1"))
+275                  .andExpect(jsonPath("$.msg").value("%d번 글 수정 권한이 없습니다.".formatted(id)));
+276      }
+277
+```
+
+- **[248]** `@Test`: JUnit이 실행할 테스트입니다.
+- **[249]** 이름 `글 수정, without permission`: "글 수정"(성공, `t2`)과 짝이 되는 실패 상황입니다.
+- **[250]** `t12`: 다음 번호입니다. 위치는 `t2` 바로 뒤라서 글 수정 테스트끼리 모여 있습니다.
+- **[251]** 수정할 글은 1번입니다. 초기 데이터(`BaseInitData`)에서 1번 글의 작성자는 `user1`입니다.
+- **[253]** **이 테스트의 핵심.** 요청하는 사람은 `user3`, 1번 글의 작성자가 **아닌** 회원입니다.
+  - `t2`는 `post.getAuthor()`로 **작성자 본인**을 골랐고, `t12`는 일부러 **다른 사람**을 고릅니다.
+- **[254]** `user3`의 진짜 `apiKey`입니다. 그래서 인증은 **통과**합니다(401이 아님). 누구인지는 알지만 권한이 없는 상황을 만들기 위해서입니다.
+- **[256~258]** `PUT /api/v1/posts/1`, 글 수정 API입니다.
+- **[259]** `Authorization: Bearer {user3의 apiKey}`.
+- **[260~266]** `t2`와 같은 올바른 본문입니다. 본문 검사를 통과시켜서 실패 이유가 **권한 하나뿐**이 되게 합니다.
+- **[268]** 요청·응답을 콘솔에 찍습니다.
+- **[271~272]** `ApiV1PostController.modify`가 요청을 받았는지 확인합니다.
+- **[273]** `isForbidden()`: HTTP 상태가 **403**이어야 합니다. 누구인지는 알지만(`user3`) 이 글을 수정할 권한이 없기 때문입니다.
+- **[274]** `403-1`: 003에서 정한 "수정 권한 없음" 코드입니다.
+- **[275]** 메시지에 **글 번호**가 들어가야 합니다. `"%d번 …".formatted(id)`는 `%d` 자리에 `id`(1)를 넣어 `1번 글 수정 권한이 없습니다.`를 만듭니다.
+- **[277]** 다음 테스트 `t3`와의 간격을 앞뒤 테스트처럼 빈 줄 하나로 맞췄습니다.
+
+**② `Post.java`**
+
+전 (006):
+
+```java
+66              throw new ServiceException("403-1", "글 수정 권한이 없습니다.");
+...
+71              throw new ServiceException("403-2", "글 삭제 권한이 없습니다.");
+```
+
+후 (007):
+
+```java
+64      public void checkActorCanModify(Member actor) {
+65          if (!author.equals(actor))
+66              throw new ServiceException("403-1", "%d번 글 수정 권한이 없습니다.".formatted(getId()));
+67      }
+68
+69      public void checkActorCanDelete(Member actor) {
+70          if (!author.equals(actor))
+71              throw new ServiceException("403-2", "%d번 글 삭제 권한이 없습니다.".formatted(getId()));
+72      }
+```
+
+- **[66]** 메시지 앞에 `%d번`을 넣고, `.formatted(getId())`로 `%d` 자리에 **이 글의 id**를 채웁니다. 1번 글이면 `1번 글 수정 권한이 없습니다.`
+  - `getId()`는 `BaseEntity`에서 물려받은 getter입니다. 메서드가 `Post` 안에 있으므로 "이 글(`this`)의 번호"입니다.
+  - 테스트 [275]의 `"%d번 글 수정 권한이 없습니다.".formatted(id)`와 같은 모양이라, 테스트가 기대하는 문자열과 똑같이 만들어집니다.
+- **[71]** 삭제 메시지도 같은 방식입니다. 아직 테스트는 없지만(다음 커밋), 수정과 메시지 모양을 맞춰 둡니다.
+- [64~65], [69~70]의 권한 판단은 바뀌지 않았습니다.
+- 번호를 넣으면 좋은 점: 여러 글을 한 번에 다루는 화면이나 로그에서 **어느 글** 때문에 실패했는지 바로 알 수 있습니다.
+
+**③ `PostComment.java`**
+
+전 (006):
+
+```java
+36              throw new ServiceException("403-1", "댓글 수정 권한이 없습니다.");
+...
+41              throw new ServiceException("403-2", "댓글 삭제 권한이 없습니다.");
+```
+
+후 (007):
+
+```java
+34      public void checkActorCanModify(Member actor) {
+35          if (!author.equals(actor))
+36              throw new ServiceException("403-1", "%d번 댓글 수정 권한이 없습니다.".formatted(getId()));
+37      }
+38
+39      public void checkActorCanDelete(Member actor) {
+40          if (!author.equals(actor))
+41              throw new ServiceException("403-2", "%d번 댓글 삭제 권한이 없습니다.".formatted(getId()));
+42      }
+```
+
+- **[36]**, **[41]** `Post`와 같은 방식입니다. 여기서 `getId()`는 **댓글의** id입니다. 1번 댓글이면 `1번 댓글 수정 권한이 없습니다.`
+- 글과 댓글 메시지 모양을 맞춰 두려고 함께 바꿨습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (19개, `글 수정, without permission` 포함)
+
+- 메시지를 바꾸기 전에 테스트만 먼저 돌려 보면, [273] 403과 [274] `403-1`은 이미 통과하고 [275]의 메시지만 `expected:<1번 글 수정 권한이 없습니다.> but was:<글 수정 권한이 없습니다.>`로 실패했습니다. 메시지를 바꾼 뒤 통과합니다.
+
+**결과 화면**: Swagger UI에서 `user3`으로 `user1`의 1번 글을 `PUT /api/v1/posts/1`. (Swagger에 `Authorization` 입력 칸이 없어서, 스크린샷 스크립트가 `user3`의 `apiKey`를 요청 헤더에 붙였습니다.)
+
+| 전 (006) | 후 (007) |
+|---|---|
+| 403, `403-1`, `글 수정 권한이 없습니다.` | 403, `403-1`, `1번 글 수정 권한이 없습니다.` |
+
+전:
+
+![007 전](docs/images/007-before.png)
+
+후:
+
+![007 후](docs/images/007.png)
