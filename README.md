@@ -304,3 +304,86 @@ rq : com.back.global.rq.Rq@1c8ecee2, req 필드 클래스 : jdk.proxy2.$Proxy167
 후:
 
 ![003 후](docs/images/003.png)
+
+## 커밋 004: 인증 정보 없이 글 작성 시 401 테스트 추가 (37강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 테스트 `t10` 추가: `Authorization` 헤더 없이 글 작성하면 401, `401-1`, `로그인 후 이용해주세요.` |
+
+이 커밋은 **테스트만** 추가합니다. 메시지는 아직 `Authorization 헤더가 존재하지 않습니다.`라서 테스트가 **실패**하고, 다음 커밋 005에서 메시지를 바꿔 통과시킵니다.
+
+### 왜 권한 체크는 테스트를 꼼꼼하게 만드나
+
+| | 유효성 체크 (`@Valid`, `@NotBlank`) | 인증·인가 체크 |
+|---|---|---|
+| 누가 검사하나 | 스프링이 어노테이션을 보고 자동으로 | 개발자가 직접 쓴 코드 (`rq.getActor()`, `checkActorCanXxx`) |
+| 버그 가능성 | 낮음. 어노테이션 자체가 틀릴 일은 거의 없음 | 높음. 호출을 빠뜨리거나 조건을 거꾸로 쓰기 쉬움 |
+| 테스트 | 대표적인 경우만 | **경우마다 꼼꼼하게** |
+
+예를 들어 컨트롤러에서 `rq.getActor()` 한 줄을 빠뜨리면 **누구나 글을 쓸 수 있게** 되지만, 다른 테스트들은 모두 헤더를 보내므로 아무도 눈치채지 못합니다. 이번 테스트는 그런 실수를 잡아 줍니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 004 커밋 시점의 파일 기준입니다. 166줄 다음(기존 `t9`와 `t2` 사이)에 25줄을 추가했고, 기존 `t2`부터는 줄 번호가 25씩 밀렸습니다.
+
+```java
+167      @Test
+168      @DisplayName("글 작성, without authorization header")
+169      void t10() throws Exception {
+170          ResultActions resultActions = mvc
+171                  .perform(
+172                          post("/api/v1/posts")
+173                                  .contentType(MediaType.APPLICATION_JSON)
+174                                  .content("""
+175                                          {
+176                                              "title": "제목",
+177                                              "content": "내용"
+178                                          }
+179                                          """)
+180                  )
+181                  .andDo(print());
+182
+183          resultActions
+184                  .andExpect(handler().handlerType(ApiV1PostController.class))
+185                  .andExpect(handler().methodName("write"))
+186                  .andExpect(status().isUnauthorized())
+187                  .andExpect(jsonPath("$.resultCode").value("401-1"))
+188                  .andExpect(jsonPath("$.msg").value("로그인 후 이용해주세요."));
+189      }
+190
+191
+```
+
+- **[167]** `@Test`: JUnit이 실행할 테스트 메서드라는 표시입니다.
+- **[168]** `@DisplayName`: 테스트 결과에 보일 이름입니다. 기존 `글 작성, without title`처럼 "기능, 어떤 상황" 형식입니다.
+- **[169]** 메서드 이름 `t10`: 기존 번호(`t1`~`t9`) 다음 번호입니다. 위치는 글 작성 테스트들(`t1`, `t7`~`t9`) 바로 뒤라서, 번호 순서가 아니라 **기능별로** 모여 있습니다.
+- **[170~171]** `mvc.perform(...)`: 서버를 실제로 띄우지 않고 가짜 HTTP 요청을 보냅니다.
+- **[172]** `POST /api/v1/posts`, 글 작성 API입니다.
+- **[173]** 본문이 JSON이라고 알립니다(`Content-Type: application/json`).
+- **[174~179]** 본문: 제목·내용 모두 올바른 값입니다. 본문 검사(`@Valid`)는 **통과**하므로, 실패한다면 이유는 인증뿐입니다.
+- **`t1`과의 차이**: `t1`에는 있던 `.header("Authorization", "Bearer " + actorApiKey)`가 **없습니다.** 그래서 회원을 찾는 두 줄(`memberService.findByUsername`, `getApiKey`)도 필요 없습니다. 이 테스트의 핵심입니다.
+- **[181]** `andDo(print())`: 요청·응답 내용을 콘솔에 찍어서 실패했을 때 확인할 수 있게 합니다.
+- **[184~185]** 요청을 `ApiV1PostController.write`가 받았는지 확인합니다. 주소가 틀려 다른 곳으로 가는 경우와 구별합니다.
+- **[186]** `isUnauthorized()`: HTTP 상태가 **401**이어야 합니다. 누구인지 모르니 401입니다(403은 "누군지는 알지만 권한 없음").
+- **[187]** `resultCode`는 `401-1`. `Rq.getActor()`의 "헤더 없음" 경우에 쓰는 코드입니다.
+- **[188]** 메시지는 `로그인 후 이용해주세요.` 사용자에게는 "Authorization 헤더"라는 기술 용어보다 **무엇을 하면 되는지** 알려 주는 편이 낫습니다. 이 메시지가 아직 코드에 없어서 지금은 실패합니다.
+- **[190~191]** 다음 테스트 `t2`와의 간격을 기존 파일처럼 빈 줄 두 개로 맞췄습니다.
+
+**지금 테스트를 돌리면**
+
+```
+ApiV1PostControllerTest > 글 작성, without authorization header FAILED
+    java.lang.AssertionError at ApiV1PostControllerTest.java:188
+    JSON path "$.msg" expected:<로그인 후 이용해주세요.> but was:<Authorization 헤더가 존재하지 않습니다.>
+17 tests completed, 1 failed
+```
+
+- [186] 401과 [187] `401-1`은 **이미 통과**합니다. 인증 확인은 praticeSecurity2의 016 커밋부터 이미 제대로 동작하고 있었다는 뜻입니다.
+- [188]의 메시지만 달라서 실패합니다. 다른 16개 테스트는 통과합니다.
+
+**결과 화면**: API 응답은 그대로이므로 **커밋 변경점**을 캡처했습니다.
+
+![004 변경점](docs/images/004-diff.png)
