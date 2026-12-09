@@ -665,3 +665,170 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 후:
 
 ![007 후](docs/images/007.png)
+
+## 커밋 008: 글 삭제·댓글 수정·댓글 삭제 권한 없음 403 테스트 추가 (38~39강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 테스트 `t13` 추가: `user3`이 1번 글 삭제 → 403, `403-2`, `1번 글 삭제 권한이 없습니다.` |
+| `src/test/java/com/back/domain/post/postComment/controller/ApiV1PostCommentControllerTest.java` | 테스트 `t7`(댓글 삭제), `t6`(댓글 수정) 추가: `user3`이 1번 글의 1번 댓글을 삭제·수정 → 403 |
+
+007에서 "글 수정" 권한 테스트를 만들었고, 이 커밋은 같은 모양의 **나머지 세 경우**를 채웁니다. 세 테스트 모두 모양이 거의 같아서 커밋 하나로 묶었습니다.
+
+이제 003에서 엔티티로 옮긴 권한 체크 네 개가 모두 테스트로 지켜집니다.
+
+| 엔티티 메서드 | 응답 | 지키는 테스트 |
+|---|---|---|
+| `Post.checkActorCanModify` | 403, `403-1`, `1번 글 수정 권한이 없습니다.` | `ApiV1PostControllerTest.t12` (007) |
+| `Post.checkActorCanDelete` | 403, `403-2`, `1번 글 삭제 권한이 없습니다.` | `ApiV1PostControllerTest.t13` (008) |
+| `PostComment.checkActorCanModify` | 403, `403-1`, `1번 댓글 수정 권한이 없습니다.` | `ApiV1PostCommentControllerTest.t6` (008) |
+| `PostComment.checkActorCanDelete` | 403, `403-2`, `1번 댓글 삭제 권한이 없습니다.` | `ApiV1PostCommentControllerTest.t7` (008) |
+
+세 테스트는 추가하자마자 **통과합니다.** 007에서 네 메시지에 번호를 미리 넣어 두었기 때문입니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 008 커밋 시점의 각 파일 기준입니다.
+
+**① `ApiV1PostControllerTest.java`: `t13` 글 삭제 권한 없음**
+
+301줄 다음(글 삭제 성공 테스트 `t3`와 글 단건조회 테스트 `t4` 사이)에 23줄을 추가했고, 기존 `t4`부터는 줄 번호가 23씩 밀렸습니다.
+
+```java
+302      @Test
+303      @DisplayName("글 삭제, without permission")
+304      void t13() throws Exception {
+305          int id = 1;
+306
+307          Member actor = memberService.findByUsername("user3").get();
+308          String actorApiKey = actor.getApiKey();
+309
+310          ResultActions resultActions = mvc
+311                  .perform(
+312                          delete("/api/v1/posts/" + id)
+313                                  .header("Authorization", "Bearer " + actorApiKey)
+314                  )
+315                  .andDo(print());
+316
+317          resultActions
+318                  .andExpect(handler().handlerType(ApiV1PostController.class))
+319                  .andExpect(handler().methodName("delete"))
+320                  .andExpect(status().isForbidden())
+321                  .andExpect(jsonPath("$.resultCode").value("403-2"))
+322                  .andExpect(jsonPath("$.msg").value("%d번 글 삭제 권한이 없습니다.".formatted(id)));
+323      }
+324
+```
+
+- **[302~303]** 테스트 표시와 이름. "글 삭제"(성공, `t3`)와 짝이 되는 실패 상황입니다.
+- **[304]** `t13`: 다음 번호. `t3` 바로 뒤에 두어 글 삭제 테스트끼리 모았습니다.
+- **[305]** 1번 글(작성자 `user1`)을 지우려 합니다.
+- **[307~308]** 작성자가 **아닌** `user3`의 진짜 `apiKey`. 인증은 통과하고 권한에서 걸리게 합니다(007의 `t12`와 같은 방법).
+- **[312]** `DELETE /api/v1/posts/1`. 삭제는 본문이 없으므로 `t12`와 달리 `contentType`, `content`가 없습니다.
+- **[313]** `user3`의 `apiKey`를 Bearer 헤더로 보냅니다.
+- **[315]** 요청·응답을 콘솔에 찍습니다.
+- **[318~319]** `ApiV1PostController.delete`가 요청을 받았는지 확인합니다.
+- **[320]** 403이어야 합니다.
+- **[321]** `403-2`: "삭제 권한 없음" 코드(003에서 수정 `403-1`과 구분)입니다.
+- **[322]** `1번 글 삭제 권한이 없습니다.`(007에서 넣은 번호 포함).
+- **[324]** 다음 테스트와의 빈 줄입니다.
+
+**② `ApiV1PostCommentControllerTest.java`: `t7` 댓글 삭제 권한 없음**
+
+125줄 다음(댓글 삭제 성공 테스트 `t3`와 댓글 수정 테스트 `t4` 사이)에 24줄을 추가했습니다.
+
+```java
+126      @Test
+127      @DisplayName("댓글 삭제, without permission")
+128      void t7() throws Exception {
+129          int postId = 1;
+130          int id = 1;
+131
+132          Member actor = memberService.findByUsername("user3").get();
+133          String actorApiKey = actor.getApiKey();
+134
+135          ResultActions resultActions = mvc
+136                  .perform(
+137                          delete("/api/v1/posts/%d/comments/%d".formatted(postId, id))
+138                                  .header("Authorization", "Bearer " + actorApiKey)
+139                  )
+140                  .andDo(print());
+141
+142          resultActions
+143                  .andExpect(handler().handlerType(ApiV1PostCommentController.class))
+144                  .andExpect(handler().methodName("delete"))
+145                  .andExpect(status().isForbidden())
+146                  .andExpect(jsonPath("$.resultCode").value("403-2"))
+147                  .andExpect(jsonPath("$.msg").value("%d번 댓글 삭제 권한이 없습니다.".formatted(id)));
+148      }
+149
+```
+
+- **[126~127]** 테스트 표시와 이름. "댓글 삭제"(성공, `t3`)와 짝입니다.
+- **[128]** `t7`: 이 파일의 기존 번호는 `t1`~`t5`입니다. 참고 코드에 맞춰 댓글 수정 쪽을 `t6`, 삭제 쪽을 `t7`로 붙였습니다.
+- **[129~130]** 1번 글의 1번 댓글. 초기 데이터에서 이 댓글(`댓글 1-1`)의 작성자는 `user1`입니다.
+- **[132~133]** 댓글 작성자가 아닌 `user3`의 진짜 `apiKey`입니다.
+  - 기존 `t3`은 `postComment.getAuthor()`로 **댓글 작성자 본인**을 골랐고, `t7`은 일부러 **다른 사람**을 고릅니다.
+- **[137]** `DELETE /api/v1/posts/1/comments/1`. `"…/%d/comments/%d".formatted(postId, id)`가 두 `%d`를 차례로 채웁니다. 기존 댓글 테스트와 같은 방식입니다.
+- **[138]** Bearer 헤더.
+- **[140]** 요청·응답을 콘솔에 찍습니다.
+- **[143~144]** `ApiV1PostCommentController.delete`가 받았는지 확인합니다.
+- **[145~147]** 403, `403-2`, `1번 댓글 삭제 권한이 없습니다.` 메시지의 번호는 **댓글** id(`id`)입니다(글 번호 `postId`가 아님).
+- **[149]** 다음 테스트와의 빈 줄입니다.
+
+**③ `ApiV1PostCommentControllerTest.java`: `t6` 댓글 수정 권한 없음**
+
+기존 181줄 다음(댓글 수정 성공 테스트 `t4`와 댓글 작성 테스트 `t5` 사이)에 30줄을 추가했습니다.
+
+```java
+182      @Test
+183      @DisplayName("댓글 수정, without permission")
+184      void t6() throws Exception {
+185          int postId = 1;
+186          int id = 1;
+187
+188          Member actor = memberService.findByUsername("user3").get();
+189          String actorApiKey = actor.getApiKey();
+190
+191          ResultActions resultActions = mvc
+192                  .perform(
+193                          put("/api/v1/posts/%d/comments/%d".formatted(postId, id))
+194                                  .header("Authorization", "Bearer " + actorApiKey)
+195                                  .contentType(MediaType.APPLICATION_JSON)
+196                                  .content("""
+197                                          {
+198                                              "content": "내용 new"
+199                                          }
+200                                          """)
+201                  )
+202                  .andDo(print());
+203
+204          resultActions
+205                  .andExpect(handler().handlerType(ApiV1PostCommentController.class))
+206                  .andExpect(handler().methodName("modify"))
+207                  .andExpect(status().isForbidden())
+208                  .andExpect(jsonPath("$.resultCode").value("403-1"))
+209                  .andExpect(jsonPath("$.msg").value("%d번 댓글 수정 권한이 없습니다.".formatted(id)));
+210      }
+211
+```
+
+- **[182~183]** 테스트 표시와 이름. "댓글 수정"(성공, `t4`)과 짝입니다.
+- **[184]** `t6`.
+- **[185~186]** 1번 글의 1번 댓글(작성자 `user1`).
+- **[188~189]** 작성자가 아닌 `user3`의 진짜 `apiKey`.
+- **[193]** `PUT /api/v1/posts/1/comments/1`, 댓글 수정 API입니다.
+- **[194]** Bearer 헤더.
+- **[195~200]** 수정은 본문이 필요합니다. 기존 `t4`와 같은 올바른 본문(`"content": "내용 new"`, 2~100글자)이라 본문 검사는 통과하고, 실패 이유가 **권한 하나뿐**이 됩니다.
+- **[202]** 요청·응답을 콘솔에 찍습니다.
+- **[205~206]** `ApiV1PostCommentController.modify`가 받았는지 확인합니다.
+- **[207~209]** 403, `403-1`, `1번 댓글 수정 권한이 없습니다.`
+- **[211]** 다음 테스트와의 빈 줄입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (22개, 새 테스트 3개 포함)
+
+**결과 화면**: API 응답은 그대로이므로 **커밋 변경점**을 캡처했습니다.
+
+![008 변경점](docs/images/008-diff.png)
