@@ -387,3 +387,57 @@ ApiV1PostControllerTest > 글 작성, without authorization header FAILED
 **결과 화면**: API 응답은 그대로이므로 **커밋 변경점**을 캡처했습니다.
 
 ![004 변경점](docs/images/004-diff.png)
+
+## 커밋 005: 인증 정보가 없을 때 메시지를 `로그인 후 이용해주세요.`로 (37강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `401-1`의 메시지를 `Authorization 헤더가 존재하지 않습니다.` → `로그인 후 이용해주세요.` |
+
+004에서 추가한 테스트 `t10`이 이 커밋으로 **통과합니다.**
+
+### 코드 상세 설명
+
+> 줄 번호는 005 커밋 시점의 파일 기준입니다.
+
+전 (004):
+
+```java
+20              throw new ServiceException("401-1", "Authorization 헤더가 존재하지 않습니다.");
+```
+
+후 (005):
+
+```java
+16      public Member getActor() {
+17          String headerAuthorization = req.getHeader("Authorization");
+18
+19          if (headerAuthorization == null || headerAuthorization.isBlank())
+20              throw new ServiceException("401-1", "로그인 후 이용해주세요.");
+```
+
+- **[17]** 요청의 `Authorization` 헤더를 읽습니다(바뀌지 않음).
+- **[19]** 헤더가 아예 없거나(`null`) 비어 있으면(`isBlank()`) 인증 정보가 없는 것입니다(바뀌지 않음).
+- **[20]** 바뀐 줄입니다. 코드 `401-1`은 그대로 두고 **메시지만** 바꿨습니다.
+  - 전 메시지는 "무엇이 없는지"(기술적인 원인)를 말했고, 새 메시지는 "무엇을 하면 되는지"(사용자가 할 일)를 말합니다. 헤더가 없다는 건 사용자 입장에서 **아직 로그인하지 않았다**는 뜻이기 때문입니다.
+  - 응답 코드가 그대로라서, 프런트엔드가 `401-1`로 분기하고 있었다면 고칠 것이 없습니다.
+- `401-2`(Bearer 형식이 아님), `401-3`(API 키가 틀림)은 그대로입니다. 이 둘은 로그인을 하긴 했는데 보낸 값이 잘못된 경우입니다.
+- `getActor()`는 글·댓글의 작성·수정·삭제 6곳에서 모두 쓰므로, 6곳 모두 헤더가 없으면 이 메시지가 나갑니다. 한 곳(`Rq`)만 고치면 되는 것이 praticeSecurity2의 016에서 인증 코드를 `Rq`로 모은 이득입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (17개, `글 작성, without authorization header` 포함)
+
+**결과 화면**: Swagger UI에서 `Authorization` 헤더 없이 `POST /api/v1/posts` 실행.
+
+| 전 (004) | 후 (005) |
+|---|---|
+| 401, `401-1`, `Authorization 헤더가 존재하지 않습니다.` | 401, `401-1`, `로그인 후 이용해주세요.` |
+
+전:
+
+![005 전](docs/images/005-before.png)
+
+후:
+
+![005 후](docs/images/005.png)
